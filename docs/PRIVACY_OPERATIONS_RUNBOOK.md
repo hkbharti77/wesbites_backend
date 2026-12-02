@@ -73,10 +73,10 @@ Under **Section 8(7) of the DPDP Act 2023** and **Rule 8 of the DPDP Rules 2025*
 ## 3. WhatsApp Contact Opt-Out & Suppression Protocol
 
 ### Architecture & Propagation
-Gyan VaniAi operates official WhatsApp Business Cloud API & Coexistence automation via the gateway microservice at `connect.gyanvaniai.online`.
+Gyan VaniAi operates official WhatsApp Business Cloud API & Coexistence automation via the gateway microservice at `connect.gyanvaniai.com`.
 
 1. **Inbound Opt-Out Trigger:**
-   - When a recipient replies with standard opt-out keywords (`STOP`, `UNSUBSCRIBE`, `OPT OUT`, `CANCEL`, or `NO`) in WhatsApp, the Meta Webhook listener on `connect.gyanvaniai.online` captures the event.
+   - When a recipient replies with standard opt-out keywords (`STOP`, `UNSUBSCRIBE`, `OPT OUT`, `CANCEL`, or `NO`) in WhatsApp, the Meta Webhook listener on `connect.gyanvaniai.com` captures the event.
 2. **CRM Suppression Sync:**
    - The gateway automatically flags the recipient's phone number as `marketing_opt_out: true` in the active CRM database.
    - The phone number is added to the campaign suppression blocklist.
