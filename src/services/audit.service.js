@@ -103,6 +103,10 @@ export const AUDIT_CATEGORIES = {
     label: 'Leads & CRM',
     prefix: ['LEAD_', 'lead.'],
   },
+  WHATSAPP: {
+    label: 'WhatsApp Automation',
+    prefix: ['WHATSAPP_'],
+  },
   NEWSLETTER: {
     label: 'Subscribers & Newsletter',
     prefix: ['SUBSCRIBER'],

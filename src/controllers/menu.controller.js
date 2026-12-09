@@ -21,6 +21,7 @@ export const APPROVED_ROUTES = new Set([
   '/admin/cookies',
   '/admin/subscribers',
   '/admin/leads',
+  '/admin/whatsapp',
   '/admin/website-theme',
   '/admin/403',
 ]);

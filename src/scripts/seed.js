@@ -64,6 +64,11 @@ const SYSTEM_PERMISSIONS = [
   { key: 'leads.export', resource: 'leads', action: 'export', description: 'Export customer leads to secure CSV' },
   { key: 'leads.delete', resource: 'leads', action: 'delete', description: 'Permanently remove lead records (GDPR/DPDP erasure)' },
 
+  // WhatsApp Template Automation
+  { key: 'whatsapp.read', resource: 'whatsapp', action: 'read', description: 'View WhatsApp templates, fallback config, and dispatch logs' },
+  { key: 'whatsapp.manage', resource: 'whatsapp', action: 'manage', description: 'Configure 3-template WhatsApp fallback chain and retry settings' },
+  { key: 'whatsapp.send', resource: 'whatsapp', action: 'send', description: 'Manually send WhatsApp template messages to selected leads' },
+
   // Dynamic Landing Page CMS
   { key: 'landing_page.read', resource: 'landing_page', action: 'read', description: 'View landing page builder, sections, drafts and revisions' },
   { key: 'landing_page.update', resource: 'landing_page', action: 'update', description: 'Edit and save landing page section drafts' },
@@ -154,6 +159,9 @@ export async function seedDatabase() {
         'leads.read',
         'leads.manage',
         'leads.export',
+        'whatsapp.read',
+        'whatsapp.manage',
+        'whatsapp.send',
       ],
       isSystemRole: true,
     },
@@ -223,6 +231,7 @@ export async function seedDatabase() {
     { label: 'SEO', icon: 'TrendingUp', routeKey: '/admin/blog/seo', requiredPermission: 'seo.read', sortOrder: 120 },
     { label: 'Cookie Consent', icon: 'ShieldCheck', routeKey: '/admin/cookies', requiredPermission: 'cookies.read', sortOrder: 130 },
     { label: 'Leads', icon: 'Inbox', routeKey: '/admin/leads', requiredPermission: 'leads.read', sortOrder: 131 },
+    { label: 'WhatsApp AI', icon: 'MessageCircle', routeKey: '/admin/whatsapp', requiredPermission: 'leads.read', sortOrder: 133 },
     { label: 'Subscribers', icon: 'Mail', routeKey: '/admin/subscribers', requiredPermission: 'subscribers.read', sortOrder: 132 },
     { label: 'Themes', icon: 'Palette', routeKey: '/admin/website-theme', requiredPermission: 'settings.read', sortOrder: 135 },
   ];

@@ -24,6 +24,7 @@ import newsletterRoutes from './routes/newsletter.routes.js';
 import subscriberRoutes from './routes/subscriber.routes.js';
 import contactRoutes from './routes/contact.routes.js';
 import leadRoutes from './routes/lead.routes.js';
+import whatsappRoutes from './routes/whatsapp.routes.js';
 import webhookRoutes from './routes/webhook.routes.js';
 import landingPageRoutes from './routes/landingPage.routes.js';
 import publicLandingPageRoutes from './routes/publicLandingPage.routes.js';
@@ -35,6 +36,7 @@ import { publicVisitorAnalyticsRoutes, adminVisitorAnalyticsRoutes } from './rou
 import { securityHeadersMiddleware } from './middleware/securityHeaders.js';
 import { generateOgImage } from './controllers/ogImage.controller.js';
 import { startScheduledPublishWorker } from './services/publisher.service.js';
+import { startWhatsappFallbackWorker } from './services/whatsappDispatch.service.js';
 import { runDataRetentionCleanup } from './scripts/enforce-data-retention.js';
 
 dotenv.config();
@@ -179,6 +181,7 @@ app.use('/api/admin/subscribers', subscriberRoutes);
 // Contact & Lead Management (public contact ingestion + admin lead management)
 app.use('/api/public/contact', contactRoutes);
 app.use('/api/admin/leads', leadRoutes);
+app.use('/api/admin/whatsapp', whatsappRoutes);
 
 // Inbound Email & Integration Webhooks
 app.use('/api/webhooks', webhookRoutes);
@@ -246,6 +249,7 @@ export async function startServer(customPort = PORT) {
 
   // Initialize automated background workers
   startScheduledPublishWorker();
+  startWhatsappFallbackWorker();
   setInterval(() => {
     runDataRetentionCleanup().catch((err) => console.error('[Automated Retention Cleanup Error]:', err.message));
   }, 24 * 60 * 60 * 1000).unref();

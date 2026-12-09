@@ -17,6 +17,7 @@
     "test:dpdp": "node tests/dpdp-compliance.test.js",
     "test:redis": "node tests/redis-integration.test.js",
     "test:email-sync": "node tests/two-way-email-sync.test.js",
+    "test:whatsapp": "node tests/whatsapp-automation.test.js",
     "simulate:reply": "node src/scripts/simulateClientReply.js",
     "retention:cleanup": "node src/scripts/enforce-data-retention.js"
   },

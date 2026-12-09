@@ -8,6 +8,10 @@ import {
   sendLeadOutreachReplyEmail,
 } from '../services/email.service.js';
 import { dispatchMultiChannelLeadAlert } from '../services/leadAlert.service.js';
+import {
+  triggerLeadWhatsappWorkflow,
+  triggerOpportunisticWhatsappQueueCheck,
+} from '../services/whatsappDispatch.service.js';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -202,11 +206,12 @@ export async function submitPublicLead(req, res) {
     sendLeadNotificationToAdmin({ lead: leadDoc }),
     sendLeadConfirmationToUser({ lead: leadDoc }),
     dispatchMultiChannelLeadAlert({ lead: leadDoc, channel: resolvedChannel }),
+    triggerLeadWhatsappWorkflow(leadDoc),
   ]);
 
   dispatchResults.forEach((outcome, idx) => {
     if (outcome.status === 'rejected') {
-      const taskNames = ['AdminNotification', 'UserConfirmation', 'MultiChannelAlert'];
+      const taskNames = ['AdminNotification', 'UserConfirmation', 'MultiChannelAlert', 'WhatsAppAutoTemplate'];
       console.error(`[Lead Dispatch Error - ${taskNames[idx]} (${resolvedChannel})]:`, outcome.reason?.message || outcome.reason);
     }
   });
@@ -230,6 +235,7 @@ export async function submitPublicLead(req, res) {
  */
 
 export async function getLeads(req, res) {
+  triggerOpportunisticWhatsappQueueCheck(30000);
   const db = getDb();
   const leadsCol = db.collection('contact_leads');
 
@@ -632,6 +638,10 @@ export async function deleteLead(req, res) {
   }
 
   await db.collection('contact_leads').deleteOne({ _id: new ObjectId(id) });
+  await db.collection('whatsapp_dispatch_jobs').updateMany(
+    { leadId: new ObjectId(id), status: 'scheduled' },
+    { $set: { status: 'cancelled', nextAttemptAt: null, lastError: 'Lead deleted', updatedAt: new Date() } }
+  );
 
   await logAuditEvent({
     actorUserId: req.user?.id,

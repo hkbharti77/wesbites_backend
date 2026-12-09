@@ -52,6 +52,7 @@ export async function runDataRetentionCleanup() {
         company: null,
         message: '[PURSUANT TO DPDP ACT 2023 SECTION 8(7) - MESSAGE EXPUNGED UPON PURPOSE EXHAUSTION]',
         notes: [],
+        whatsappLogs: [],
         'metadata.ip': '[ANONYMIZED]',
         'metadata.userAgent': '[ANONYMIZED]',
         anonymizedAt: now,
@@ -59,6 +60,22 @@ export async function runDataRetentionCleanup() {
     }
   );
   console.log(`[Retention] Anonymized purpose-exhausted historical leads: ${leadsAnonymizeResult.modifiedCount}`);
+
+  // 3b. Anonymize WhatsApp dispatch logs older than 24 months
+  await db.collection('whatsapp_dispatch_jobs').updateMany(
+    {
+      createdAt: { $lt: twentyFourMonthsAgo },
+      anonymizedAt: { $exists: false },
+    },
+    {
+      $set: {
+        leadName: '[ANONYMIZED_PURSUANT_TO_DPDP_ACT_S8_7]',
+        leadEmail: '[ANONYMIZED]@privacy.dpdp',
+        toPhone: '[ANONYMIZED]',
+        anonymizedAt: now,
+      },
+    }
+  );
 
   // 4. Log immutable audit entry for compliance defense
   await logAuditEvent({

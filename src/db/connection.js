@@ -175,6 +175,18 @@ async function initIndexes(database) {
     await privacyCol.createIndex({ ticketId: 1 }, { unique: true });
     await privacyCol.createIndex({ emailNormalized: 1, createdAt: -1 });
     await privacyCol.createIndex({ status: 1, slaResolutionDueAt: 1 });
+
+    // 19. whatsapp_dispatch_jobs (3-template fallback queue & manual outreach logs)
+    const whatsappJobsCol = database.collection('whatsapp_dispatch_jobs');
+    await whatsappJobsCol.createIndex({ status: 1, nextAttemptAt: 1 });
+    await whatsappJobsCol.createIndex({ toPhone: 1, status: 1, updatedAt: -1 });
+    await whatsappJobsCol.createIndex({ toPhone: 1, createdAt: -1 });
+    await whatsappJobsCol.createIndex({ leadId: 1, createdAt: -1 });
+    await whatsappJobsCol.createIndex({ createdAt: -1 });
+
+    // 20. whatsapp_phone_locks (atomic per-phone mutex preventing concurrent duplicate WhatsApp sends)
+    const whatsappLocksCol = database.collection('whatsapp_phone_locks');
+    await whatsappLocksCol.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   } catch (indexErr) {
     // Non-fatal if index already exists
     console.warn('Index initialization notice:', indexErr.message);
