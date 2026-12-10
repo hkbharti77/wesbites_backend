@@ -1,6 +1,62 @@
 // Default GyanVaniAi Enterprise Landing Page Schema and Baseline Content
 // Preserves existing website layout, typography, 11 sections, verified data, and SEO metadata.
 
+const CANONICAL_GOOGLE_MAPS_URL =
+  'https://www.google.com/maps/place/Gyan+VaniAi+Technologies/@25.723578,85.4286944,9z/data=!4m7!3m6!1s0x39ee23cee9501acf:0x7df9bbd4bdd9f93c!8m2!3d25.723578!4d86.5822589!15sCgpneWFudmFuaWFpWgwiCmd5YW52YW5pYWmSARBzb2Z0d2FyZV9jb21wYW554AEA!16s%2Fg%2F11zy1jz1qw';
+const CANONICAL_WHATSAPP_NUMBER = '918700620913';
+
+function buildCanonicalWhatsAppUrl(message = '', phone = CANONICAL_WHATSAPP_NUMBER) {
+  const digits = String(phone || CANONICAL_WHATSAPP_NUMBER).replace(/[^0-9]/g, '') || CANONICAL_WHATSAPP_NUMBER;
+  const base = `https://api.whatsapp.com/send?phone=${digits}`;
+  if (!message || typeof message !== 'string' || !message.trim()) {
+    return base;
+  }
+  return `${base}&text=${encodeURIComponent(message.trim())}`;
+}
+
+/**
+ * Replaces legacy shortened Google Maps and wa.me URLs with canonical destinations
+ * so existing CMS database records never re-introduce link shorteners.
+ */
+export function normalizeLegacyShortUrl(value) {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return value;
+
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'maps.app.goo.gl' && parsed.pathname.startsWith('/Ts3kKh9L8fe4m9AP6')) {
+      return CANONICAL_GOOGLE_MAPS_URL;
+    }
+    if (host === 'wa.me') {
+      const phone = parsed.pathname.replace(/^\/+/, '').replace(/[^0-9]/g, '');
+      const text = parsed.searchParams.get('text') || '';
+      return buildCanonicalWhatsAppUrl(text, phone || CANONICAL_WHATSAPP_NUMBER);
+    }
+  } catch {
+    return value;
+  }
+
+  return value;
+}
+
+export function normalizeLandingPageUrls(node) {
+  if (!node || typeof node !== 'object') {
+    return typeof node === 'string' ? normalizeLegacyShortUrl(node) : node;
+  }
+  if (Array.isArray(node)) {
+    return node.map((item) => normalizeLandingPageUrls(item));
+  }
+  if (node instanceof Date) return node;
+
+  const out = {};
+  for (const [key, val] of Object.entries(node)) {
+    out[key] = normalizeLandingPageUrls(val);
+  }
+  return out;
+}
+
 export function getDefaultLandingPage() {
   return {
     key: 'landing_page_default',
@@ -112,7 +168,7 @@ export function getDefaultLandingPage() {
         },
         whatsappCta: {
           label: 'WhatsApp AI Demo',
-          destination: 'https://wa.me/918700620913?text=Hi%20Gyan%20VaniAi%2C%20I%20would%20like%20to%20book%20a%20consultation.',
+          destination: buildCanonicalWhatsAppUrl('Hi Gyan VaniAi, I would like to book a consultation.'),
         },
         secondaryCta: {
           label: 'Explore Platform',
@@ -563,9 +619,9 @@ export function getDefaultLandingPage() {
         order: 110,
         tagline: 'Autonomous AI CRM and revenue operations software engineered for high-velocity teams.',
         socialLinks: {
-          whatsapp: 'https://wa.me/918700620913?text=Hi%20Gyan%20VaniAi%2C%20I%20would%20like%20to%20connect%20regarding%20your%20AI%20CRM%20solutions.',
+          whatsapp: buildCanonicalWhatsAppUrl('Hi Gyan VaniAi, I would like to connect regarding your AI CRM solutions.'),
           email: 'mailto:contact@gyanvaniai.com',
-          maps: 'https://maps.app.goo.gl/Ts3kKh9L8fe4m9AP6',
+          maps: CANONICAL_GOOGLE_MAPS_URL,
           facebook: 'https://www.facebook.com/gyanvaniai/',
           linkedin: 'https://www.linkedin.com/company/gyan-vaniai',
           github: 'https://github.com/gyanvaniai',
@@ -607,7 +663,7 @@ export function sanitizeLandingPageDoc(doc) {
   const clean = {};
   for (const [key, val] of Object.entries(doc)) {
     if (typeof val === 'string') {
-      clean[key] = sanitizeString(val);
+      clean[key] = normalizeLegacyShortUrl(sanitizeString(val));
     } else if (val && typeof val === 'object' && !(val instanceof Date)) {
       clean[key] = sanitizeLandingPageDoc(val);
     } else {

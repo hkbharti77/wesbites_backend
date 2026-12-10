@@ -2,6 +2,7 @@ import { getDb } from '../db/connection.js';
 import { logAuditEvent } from '../services/audit.service.js';
 import {
   getDefaultLandingPage,
+  normalizeLandingPageUrls,
   sanitizeLandingPageDoc,
   validateForPublish,
 } from '../utils/landingPageDefaults.js';
@@ -80,7 +81,7 @@ export async function getPublicLandingPage(req, res) {
       publishedAt: doc.publishedAt || doc.updatedAt,
       seo: publishedContent.seo || doc.seo,
       sectionsOrder: publishedContent.sectionsOrder || doc.sectionsOrder,
-      sections: publishedContent.sections || doc.sections,
+      sections: normalizeLandingPageUrls(publishedContent.sections || doc.sections),
     };
 
     // Compute deterministic ETag
