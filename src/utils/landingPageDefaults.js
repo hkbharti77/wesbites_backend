@@ -4,6 +4,7 @@
 const CANONICAL_GOOGLE_MAPS_URL =
   'https://www.google.com/maps/place/Gyan+VaniAi+Technologies/@25.723578,85.4286944,9z/data=!4m7!3m6!1s0x39ee23cee9501acf:0x7df9bbd4bdd9f93c!8m2!3d25.723578!4d86.5822589!15sCgpneWFudmFuaWFpWgwiCmd5YW52YW5pYWmSARBzb2Z0d2FyZV9jb21wYW554AEA!16s%2Fg%2F11zy1jz1qw';
 const CANONICAL_WHATSAPP_NUMBER = '918700620913';
+const CANONICAL_TELEGRAM_URL = 'https://t.me/Gyanvaniaibot';
 
 function buildCanonicalWhatsAppUrl(message = '', phone = CANONICAL_WHATSAPP_NUMBER) {
   const digits = String(phone || CANONICAL_WHATSAPP_NUMBER).replace(/[^0-9]/g, '') || CANONICAL_WHATSAPP_NUMBER;
@@ -620,6 +621,7 @@ export function getDefaultLandingPage() {
         tagline: 'Autonomous AI CRM and revenue operations software engineered for high-velocity teams.',
         socialLinks: {
           whatsapp: buildCanonicalWhatsAppUrl('Hi Gyan VaniAi, I would like to connect regarding your AI CRM solutions.'),
+          telegram: CANONICAL_TELEGRAM_URL,
           email: 'mailto:contact@gyanvaniai.com',
           maps: CANONICAL_GOOGLE_MAPS_URL,
           facebook: 'https://www.facebook.com/gyanvaniai/',
@@ -730,6 +732,7 @@ export function validateForPublish(doc) {
   if (sections.footer?.enabled) {
     const sl = sections.footer.socialLinks || {};
     checkUrlField(sl.whatsapp, 'Footer WhatsApp URL');
+    checkUrlField(sl.telegram, 'Footer Telegram URL');
     checkUrlField(sl.email, 'Footer Email URL');
     checkUrlField(sl.maps, 'Footer Maps URL');
     checkUrlField(sl.facebook, 'Footer Facebook URL');
