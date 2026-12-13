@@ -2,13 +2,22 @@ import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { v2 as cloudinary } from 'cloudinary';
 import { getDb } from '../db/connection.js';
 import { logAuditEvent } from '../services/audit.service.js';
+import {
+  resolveCloudinaryCredentials,
+  createSignedUploadPayload,
+  uploadDataUriToCloudinary,
+  validateCompletedUploadAsset,
+  sanitizeFilenameBase,
+  getUploadScope,
+} from '../services/cloudinary.service.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const UPLOADS_DIR = path.resolve(__dirname, '../../uploads/media');
+
+const ALLOWED_PORTFOLIO_UPLOAD_TYPES = new Set(['portfolio_resume', 'portfolio_video']);
 
 const DEFAULT_PORTFOLIO_MEDIA = {
   key: 'portfolio_assets',
@@ -34,39 +43,189 @@ const DEFAULT_PORTFOLIO_MEDIA = {
   updatedAt: new Date('2026-08-16T15:35:00.000Z'),
 };
 
-// Cloudinary client initialization
-function getCloudinary() {
-  const cldUrl = process.env.CLOUDINARY_URL;
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
-  const apiKey = process.env.CLOUDINARY_API_KEY;
-  const apiSecret = process.env.CLOUDINARY_API_SECRET;
-
-  if (cldUrl && cldUrl.startsWith('cloudinary://')) {
-    try {
-      cloudinary.config(cldUrl);
-      return { ready: true };
-    } catch (_) {}
-  }
-
-  if (cloudName && apiKey && apiSecret) {
-    try {
-      cloudinary.config({
-        cloud_name: cloudName,
-        api_key: apiKey,
-        api_secret: apiSecret,
-        secure: true,
-      });
-      return { ready: true };
-    } catch (_) {}
-  }
-
-  return { ready: false };
-}
-
 async function ensureDir(dir) {
   try {
     await fs.mkdir(dir, { recursive: true });
   } catch (_) {}
+}
+
+/**
+ * Admin: Issue signed Cloudinary upload params for portfolio Resume or Intro Video.
+ * POST /api/admin/media/portfolio/signature
+ */
+export async function getPortfolioUploadSignature(req, res) {
+  try {
+    const {
+      uploadType = '',
+      originalName = 'asset',
+      mimeType = '',
+      fileSize = null,
+    } = req.body || {};
+
+    const normalizedType = typeof uploadType === 'string' ? uploadType.trim().toLowerCase() : '';
+    if (!ALLOWED_PORTFOLIO_UPLOAD_TYPES.has(normalizedType)) {
+      return res.status(400).json({
+        error: `Unsupported portfolio uploadType '${uploadType}'. Allowed: portfolio_resume, portfolio_video.`,
+        code: 'INVALID_UPLOAD_TYPE',
+      });
+    }
+
+    const signed = createSignedUploadPayload({
+      uploadType: normalizedType,
+      originalName,
+      mimeType,
+      fileSize: fileSize != null ? Number(fileSize) : null,
+    });
+
+    return res.status(200).json({
+      cloudName: signed.cloudName,
+      apiKey: signed.apiKey,
+      resourceType: signed.resourceType,
+      uploadType: signed.uploadType,
+      uploadUrl: signed.uploadUrl,
+      signature: signed.signature,
+      timestamp: signed.timestamp,
+      publicId: signed.publicId,
+      folder: signed.folder,
+      params: signed.params,
+    });
+  } catch (err) {
+    const status = err.statusCode || 500;
+    return res.status(status).json({
+      error: err.message || 'Failed to generate portfolio upload signature.',
+      code: err.code || 'SIGNATURE_ERROR',
+      ...(err.diagnostics ? { diagnostics: err.diagnostics } : {}),
+    });
+  }
+}
+
+/**
+ * Admin: Persist completed direct Cloudinary multipart upload for portfolio Resume or Video.
+ * POST /api/admin/media/portfolio/complete-upload
+ */
+export async function completePortfolioUpload(req, res) {
+  try {
+    const {
+      uploadType = '',
+      secureUrl,
+      publicId,
+      assetFolder = '',
+      bytes = 0,
+      fileName = 'asset',
+      mimeType = '',
+      title = '',
+      posterUrl = '',
+    } = req.body || {};
+
+    const normalizedType = typeof uploadType === 'string' ? uploadType.trim().toLowerCase() : '';
+    const scope = getUploadScope(normalizedType);
+    if (!ALLOWED_PORTFOLIO_UPLOAD_TYPES.has(normalizedType) || !scope) {
+      return res.status(400).json({
+        error: `Unsupported portfolio uploadType '${uploadType}'.`,
+        code: 'INVALID_UPLOAD_TYPE',
+      });
+    }
+
+    const validation = validateCompletedUploadAsset({
+      secureUrl,
+      publicId,
+      assetFolder,
+      scope,
+    });
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        code: validation.code,
+      });
+    }
+
+    const db = getDb();
+    const col = db.collection('site_media');
+    const parsedBytes = Math.max(0, Number(bytes) || 0);
+
+    if (normalizedType === 'portfolio_resume') {
+      const resumeData = {
+        url: secureUrl,
+        fileName: fileName || 'Himanshu_Bharti_Resume.pdf',
+        fileSize: parsedBytes,
+        mimeType: 'application/pdf',
+        storage: 'cloudinary',
+        cloudinaryPublicId: publicId,
+        updatedAt: new Date(),
+      };
+
+      const historyEntry = {
+        type: 'resume',
+        ...resumeData,
+        uploadedBy: req.user?.email || 'admin',
+      };
+
+      await col.updateOne(
+        { key: 'portfolio_assets' },
+        {
+          $set: { resume: resumeData, updatedAt: new Date() },
+          $push: { history: { $each: [historyEntry], $slice: -20 } },
+        },
+        { upsert: true }
+      );
+
+      await logAuditEvent({
+        req,
+        action: 'RESUME_UPLOADED',
+        targetType: 'SITE_MEDIA',
+        targetId: 'portfolio_assets',
+        metadata: { finalUrl: secureUrl, fileName: resumeData.fileName, storageType: 'cloudinary', fileSize: parsedBytes },
+      });
+
+      return res.status(200).json({
+        message: 'Resume PDF uploaded and activated successfully.',
+        resume: resumeData,
+      });
+    }
+
+    const cleanMime = (mimeType || 'video/mp4').toLowerCase();
+    const videoData = {
+      url: secureUrl,
+      posterUrl: posterUrl || '/portfolio_crm.webp',
+      title: title || 'Himanshu Bharti - AI & Full Stack Engineer Introduction',
+      fileSize: parsedBytes,
+      mimeType: cleanMime,
+      storage: 'cloudinary',
+      cloudinaryPublicId: publicId,
+      updatedAt: new Date(),
+    };
+
+    const historyEntry = {
+      type: 'video',
+      ...videoData,
+      uploadedBy: req.user?.email || 'admin',
+    };
+
+    await col.updateOne(
+      { key: 'portfolio_assets' },
+      {
+        $set: { video: videoData, updatedAt: new Date() },
+        $push: { history: { $each: [historyEntry], $slice: -20 } },
+      },
+      { upsert: true }
+    );
+
+    await logAuditEvent({
+      req,
+      action: 'VIDEO_UPLOADED',
+      targetType: 'SITE_MEDIA',
+      targetId: 'portfolio_assets',
+      metadata: { finalUrl: secureUrl, fileName, storageType: 'cloudinary', fileSize: parsedBytes },
+    });
+
+    return res.status(200).json({
+      message: 'Intro video uploaded and activated successfully.',
+      video: videoData,
+    });
+  } catch (err) {
+    console.error('completePortfolioUpload error:', err);
+    return res.status(500).json({ error: 'Failed to finalize portfolio media upload.' });
+  }
 }
 
 /**
@@ -278,7 +437,11 @@ export async function uploadResume(req, res) {
       return res.status(400).json({ error: 'File content failed PDF signature verification.' });
     }
 
-    const safeBase = (fileName || 'resume').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
+    const safeBase = sanitizeFilenameBase(fileName || 'resume', {
+      maxLength: 36,
+      stripRolePrefixes: true,
+      ownPrefix: 'resume',
+    });
     const randomHex = crypto.randomBytes(6).toString('hex');
     const safeFilename = `${safeBase}_${randomHex}.pdf`;
 
@@ -286,15 +449,19 @@ export async function uploadResume(req, res) {
     let storageType = 'local';
     let cloudinaryPublicId = null;
 
-    const cld = getCloudinary();
+    const cld = resolveCloudinaryCredentials();
+    if (cld.code === 'CLOUDINARY_ENV_MISMATCH') {
+      return res.status(502).json({ error: `Resume upload failed: ${cld.error}`, code: cld.code });
+    }
+
     if (cld.ready) {
       try {
         const dataUri = `data:application/pdf;base64,${base64Data}`;
-        const uploadResult = await cloudinary.uploader.upload(dataUri, {
-          folder: 'portfolio_media/resumes',
-          public_id: `resume-${Date.now()}-${safeBase}`,
-          resource_type: 'auto',
-          overwrite: true,
+        const { result: uploadResult } = await uploadDataUriToCloudinary({
+          dataUri,
+          uploadType: 'portfolio_resume',
+          originalName: fileName || 'resume.pdf',
+          mimeType: 'application/pdf',
         });
 
         if (uploadResult?.secure_url) {
@@ -303,7 +470,13 @@ export async function uploadResume(req, res) {
           cloudinaryPublicId = uploadResult.public_id;
         }
       } catch (cldErr) {
-        console.warn('Cloudinary resume upload failed, falling back to local:', cldErr.message);
+        console.warn('Cloudinary resume upload failed:', cldErr.message);
+        if (cldErr?.http_code === 400 || cldErr?.http_code === 401 || /invalid signature/i.test(cldErr?.message || '')) {
+          return res.status(502).json({
+            error: `Resume upload failed: ${cldErr.message}`,
+            code: 'CLOUDINARY_SIGNATURE_ERROR',
+          });
+        }
       }
     }
 
@@ -388,7 +561,11 @@ export async function uploadVideo(req, res) {
 
     const cleanMime = (mimeType || 'video/mp4').toLowerCase();
     const ext = cleanMime.includes('webm') ? '.webm' : cleanMime.includes('mov') ? '.mov' : '.mp4';
-    const safeBase = (fileName || 'intro_video').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
+    const safeBase = sanitizeFilenameBase(fileName || 'intro_video', {
+      maxLength: 36,
+      stripRolePrefixes: true,
+      ownPrefix: 'video',
+    });
     const randomHex = crypto.randomBytes(6).toString('hex');
     const safeFilename = `${safeBase}_${randomHex}${ext}`;
 
@@ -396,16 +573,20 @@ export async function uploadVideo(req, res) {
     let storageType = 'local';
     let cloudinaryPublicId = null;
 
-    const cld = getCloudinary();
+    const cld = resolveCloudinaryCredentials();
+    if (cld.code === 'CLOUDINARY_ENV_MISMATCH') {
+      return res.status(502).json({ error: `Video upload failed: ${cld.error}`, code: cld.code });
+    }
+
     if (cld.ready) {
       try {
         const dataUri = `data:${cleanMime};base64,${base64Data}`;
-        const uploadResult = await cloudinary.uploader.upload(dataUri, {
-          folder: 'portfolio_media/videos',
-          public_id: `video-${Date.now()}-${safeBase}`,
-          resource_type: 'video',
-          overwrite: true,
-          timeout: 120000,
+        const { result: uploadResult } = await uploadDataUriToCloudinary({
+          dataUri,
+          uploadType: 'portfolio_video',
+          originalName: fileName || 'intro_video.mp4',
+          mimeType: cleanMime,
+          timeoutMs: 120000,
         });
 
         if (uploadResult?.secure_url) {
@@ -414,7 +595,13 @@ export async function uploadVideo(req, res) {
           cloudinaryPublicId = uploadResult.public_id;
         }
       } catch (cldErr) {
-        console.warn('Cloudinary video upload failed, falling back to local:', cldErr.message);
+        console.warn('Cloudinary video upload failed:', cldErr.message);
+        if (cldErr?.http_code === 400 || cldErr?.http_code === 401 || /invalid signature/i.test(cldErr?.message || '')) {
+          return res.status(502).json({
+            error: `Video upload failed: ${cldErr.message}`,
+            code: 'CLOUDINARY_SIGNATURE_ERROR',
+          });
+        }
       }
     }
 

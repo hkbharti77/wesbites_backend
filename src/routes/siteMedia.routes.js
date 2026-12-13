@@ -5,10 +5,13 @@ import {
   viewResume,
   getAdminSiteMedia,
   updateSiteMedia,
+  getPortfolioUploadSignature,
+  completePortfolioUpload,
   uploadResume,
   uploadVideo,
 } from '../controllers/siteMedia.controller.js';
 import { authenticateAdmin } from '../middleware/auth.js';
+import { requirePermission, requireAnyPermission } from '../middleware/rbac.js';
 
 export const publicSiteMediaRoutes = Router();
 
@@ -23,10 +26,12 @@ export const adminSiteMediaRoutes = Router();
 // Protected admin operations
 adminSiteMediaRoutes.use(authenticateAdmin);
 
-adminSiteMediaRoutes.get('/', getAdminSiteMedia);
-adminSiteMediaRoutes.put('/', updateSiteMedia);
-adminSiteMediaRoutes.post('/upload-resume', uploadResume);
-adminSiteMediaRoutes.post('/upload-video', uploadVideo);
+adminSiteMediaRoutes.get('/', requireAnyPermission(['media.read', 'settings.read']), getAdminSiteMedia);
+adminSiteMediaRoutes.put('/', requireAnyPermission(['media.upload', 'settings.update']), updateSiteMedia);
+adminSiteMediaRoutes.post('/signature', requirePermission('media.upload'), getPortfolioUploadSignature);
+adminSiteMediaRoutes.post('/complete-upload', requirePermission('media.upload'), completePortfolioUpload);
+adminSiteMediaRoutes.post('/upload-resume', requirePermission('media.upload'), uploadResume);
+adminSiteMediaRoutes.post('/upload-video', requirePermission('media.upload'), uploadVideo);
 
 export default {
   public: publicSiteMediaRoutes,

@@ -14,6 +14,7 @@
     "test": "node tests/run-all-backend-tests.js",
     "test:security": "node tests/security-verification.test.js",
     "test:cms": "node tests/cms-lifecycle.test.js",
+    "test:media": "node tests/cloudinary-media-upload.test.js",
     "test:dpdp": "node tests/dpdp-compliance.test.js",
     "test:redis": "node tests/redis-integration.test.js",
     "test:email-sync": "node tests/two-way-email-sync.test.js",

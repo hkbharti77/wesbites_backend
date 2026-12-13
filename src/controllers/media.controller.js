@@ -3,83 +3,34 @@ import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { ObjectId } from 'mongodb';
-import { v2 as cloudinary } from 'cloudinary';
 import { getDb } from '../db/connection.js';
 import { logAuditEvent } from '../services/audit.service.js';
+import {
+  resolveCloudinaryCredentials,
+  createSignedUploadPayload,
+  uploadDataUriToCloudinary,
+  validateCompletedUploadAsset,
+  destroyCloudinaryAssetByRef,
+  sanitizeFilenameBase,
+  getUploadScope,
+} from '../services/cloudinary.service.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const UPLOADS_DIR = path.resolve(__dirname, '../../uploads/cms');
 
-// Cloudinary Configuration (Strictly loaded from environment variables)
-function getCloudinaryClient() {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
-  const apiKey = process.env.CLOUDINARY_API_KEY;
-  const apiSecret = process.env.CLOUDINARY_API_SECRET;
-  const cldUrl = process.env.CLOUDINARY_URL;
-
-  // 1. Configure with explicit credentials (highest reliability in Node.js)
-  if (cloudName && apiKey && apiSecret) {
-    try {
-      cloudinary.config({
-        cloud_name: cloudName,
-        api_key: apiKey,
-        api_secret: apiSecret,
-        secure: true,
-      });
-      return { ready: true, cloudName };
-    } catch (e) {
-      console.warn('Cloudinary credentials config error:', e.message);
-    }
-  }
-
-  // 2. Parse from CLOUDINARY_URL if present: cloudinary://API_KEY:API_SECRET@CLOUD_NAME
-  if (cldUrl && cldUrl.startsWith('cloudinary://')) {
-    try {
-      const match = cldUrl.match(/cloudinary:\/\/([^:]+):([^@]+)@(.+)/);
-      if (match) {
-        const [, parsedKey, parsedSecret, parsedName] = match;
-        cloudinary.config({
-          cloud_name: parsedName,
-          api_key: parsedKey,
-          api_secret: parsedSecret,
-          secure: true,
-        });
-        return { ready: true, cloudName: parsedName };
-      }
-    } catch (e) {
-      console.warn('Cloudinary URL parse error:', e.message);
-    }
-  }
-
-  return { ready: false, cloudName: null };
-}
+const ALLOWED_CMS_UPLOAD_TYPES = new Set([
+  'media_library',
+  'article_cover',
+  'author_avatar',
+  'landing_slide',
+]);
 
 /**
  * Safely destroys an asset on Cloudinary by publicId or URL
  */
 export async function destroyCloudinaryAsset(publicIdOrUrl) {
-  if (!publicIdOrUrl || typeof publicIdOrUrl !== 'string') return false;
-
-  const { ready } = getCloudinaryClient();
-  if (!ready) return false;
-
-  let publicId = publicIdOrUrl;
-  if (publicIdOrUrl.includes('cloudinary.com')) {
-    const match = publicIdOrUrl.match(/\/upload\/(?:v\d+\/)?([^\.]+)/);
-    if (match && match[1]) {
-      publicId = match[1];
-    }
-  }
-
-  try {
-    const res = await cloudinary.uploader.destroy(publicId);
-    console.log(`[Cloudinary GC] Destroyed asset: ${publicId} (result: ${res.result})`);
-    return res.result === 'ok';
-  } catch (err) {
-    console.warn(`[Cloudinary GC Warning for ${publicId}]:`, err.message);
-    return false;
-  }
+  return destroyCloudinaryAssetByRef(publicIdOrUrl);
 }
 
 // Ensure local upload directory exists
@@ -163,6 +114,7 @@ export async function getMedia(req, res) {
         size: m.size,
         url: m.url,
         altText: m.altText || '',
+        uploadType: m.uploadType || 'media_library',
         createdAt: m.createdAt,
       })),
       pagination: {
@@ -178,10 +130,193 @@ export async function getMedia(req, res) {
   }
 }
 
+/**
+ * Issues a server-signed Cloudinary upload payload with server-controlled folder,
+ * normalized overwrite flag ("1"), sanitized public_id, and single timestamp.
+ * POST /api/admin/media/signature
+ */
+export async function getUploadSignature(req, res) {
+  try {
+    const {
+      uploadType = 'media_library',
+      originalName = 'upload.webp',
+      mimeType = '',
+      fileSize = null,
+    } = req.body || {};
+
+    const normalizedType = typeof uploadType === 'string' ? uploadType.trim().toLowerCase() : 'media_library';
+    if (!ALLOWED_CMS_UPLOAD_TYPES.has(normalizedType)) {
+      return res.status(400).json({
+        error: `Upload type '${uploadType}' is not permitted on CMS media signature endpoint.`,
+        code: 'INVALID_UPLOAD_TYPE',
+      });
+    }
+
+    const signed = createSignedUploadPayload({
+      uploadType: normalizedType,
+      originalName,
+      mimeType,
+      fileSize: fileSize != null ? Number(fileSize) : null,
+    });
+
+    return res.status(200).json({
+      cloudName: signed.cloudName,
+      apiKey: signed.apiKey,
+      resourceType: signed.resourceType,
+      uploadType: signed.uploadType,
+      uploadUrl: signed.uploadUrl,
+      signature: signed.signature,
+      timestamp: signed.timestamp,
+      publicId: signed.publicId,
+      folder: signed.folder,
+      params: signed.params,
+    });
+  } catch (err) {
+    const status = err.statusCode || 500;
+    return res.status(status).json({
+      error: err.message || 'Failed to generate upload signature.',
+      code: err.code || 'SIGNATURE_ERROR',
+      ...(err.diagnostics ? { diagnostics: err.diagnostics } : {}),
+    });
+  }
+}
+
+/**
+ * Registers a completed direct Cloudinary multipart upload in the CMS media library.
+ * POST /api/admin/media/complete
+ */
+export async function completeSignedUpload(req, res) {
+  try {
+    const {
+      secureUrl,
+      publicId,
+      assetFolder = '',
+      bytes = 0,
+      mimeType = 'image/webp',
+      originalName = 'upload.webp',
+      altText = '',
+      uploadType = 'media_library',
+    } = req.body || {};
+
+    const normalizedType = typeof uploadType === 'string' ? uploadType.trim().toLowerCase() : 'media_library';
+    const scope = getUploadScope(normalizedType);
+    if (!ALLOWED_CMS_UPLOAD_TYPES.has(normalizedType) || !scope) {
+      return res.status(400).json({
+        error: `Unsupported uploadType '${uploadType}'.`,
+        code: 'INVALID_UPLOAD_TYPE',
+      });
+    }
+
+    const validation = validateCompletedUploadAsset({
+      secureUrl,
+      publicId,
+      assetFolder,
+      scope,
+    });
+    if (!validation.ok) {
+      return res.status(validation.statusCode).json({
+        error: validation.error,
+        code: validation.code,
+      });
+    }
+
+    const cleanMime = typeof mimeType === 'string' && ALLOWED_MIME_TYPES.has(mimeType.toLowerCase())
+      ? mimeType.toLowerCase()
+      : 'image/webp';
+    const extMap = {
+      'image/jpeg': '.jpg',
+      'image/png': '.png',
+      'image/webp': '.webp',
+      'image/svg+xml': '.svg',
+      'image/gif': '.gif',
+    };
+    const safeBase = sanitizeFilenameBase(originalName, {
+      maxLength: 36,
+      stripRolePrefixes: normalizedType !== 'media_library',
+      ownPrefix: scope.prefix,
+    });
+    const safeFilename = `${safeBase}_${crypto.randomBytes(4).toString('hex')}${extMap[cleanMime] || '.webp'}`;
+
+    const db = getDb();
+    const mediaCol = db.collection('cms_media');
+
+    const userId = req.user?.id;
+    const uploadedByDoc = {
+      id: (userId && ObjectId.isValid(userId)) ? new ObjectId(userId) : (userId || 'admin'),
+      name: req.user?.name || 'Administrator',
+      email: req.user?.email || 'admin@gyanvaniai.com',
+    };
+
+    const parsedBytes = Math.max(0, Number(bytes) || 0);
+    const mediaDoc = {
+      filename: safeFilename,
+      originalName,
+      mimeType: cleanMime,
+      size: parsedBytes,
+      url: secureUrl,
+      storage: 'cloudinary',
+      cloudinaryPublicId: publicId,
+      uploadType: normalizedType,
+      altText: typeof altText === 'string' ? altText.trim() : '',
+      uploadedBy: uploadedByDoc,
+      createdAt: new Date(),
+    };
+
+    const result = await mediaCol.insertOne(mediaDoc);
+
+    await logAuditEvent({
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      action: 'MEDIA_UPLOADED',
+      targetType: 'MEDIA',
+      targetId: result.insertedId.toString(),
+      targetName: safeFilename,
+      metadata: {
+        mimeType: cleanMime,
+        size: parsedBytes,
+        url: secureUrl,
+        storage: 'cloudinary',
+        uploadType: normalizedType,
+        cloudinaryPublicId: publicId,
+      },
+      ipAddress: req.ip || req.headers?.['x-forwarded-for'],
+      userAgent: req.headers?.['user-agent'],
+    });
+
+    return res.status(201).json({
+      message: 'Media uploaded successfully.',
+      media: {
+        id: result.insertedId.toString(),
+        ...mediaDoc,
+      },
+    });
+  } catch (err) {
+    console.error('Complete Signed Upload Error:', err);
+    return res.status(500).json({
+      error: err.message || 'Failed to register uploaded media.',
+      code: err.code || 'SERVER_ERROR',
+    });
+  }
+}
+
 export async function uploadMedia(req, res) {
   try {
     await ensureUploadsDir();
-    const { fileData, originalName = 'upload.webp', altText = '' } = req.body || {};
+    const {
+      fileData,
+      originalName = 'upload.webp',
+      altText = '',
+      uploadType = 'media_library',
+    } = req.body || {};
+
+    const normalizedType = typeof uploadType === 'string' ? uploadType.trim().toLowerCase() : 'media_library';
+    const scope = getUploadScope(normalizedType);
+    if (!ALLOWED_CMS_UPLOAD_TYPES.has(normalizedType) || !scope) {
+      return res.status(400).json({
+        error: `Upload type '${uploadType}' is not permitted on CMS media upload endpoint.`,
+        code: 'INVALID_UPLOAD_TYPE',
+      });
+    }
 
     if (!fileData || typeof fileData !== 'string') {
       return res.status(400).json({
@@ -236,7 +371,11 @@ export async function uploadMedia(req, res) {
     };
     const ext = extMap[mimeType] || '.webp';
 
-    const safeBase = originalName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 30);
+    const safeBase = sanitizeFilenameBase(originalName, {
+      maxLength: 30,
+      stripRolePrefixes: normalizedType !== 'media_library',
+      ownPrefix: scope.prefix,
+    });
     const randomHex = crypto.randomBytes(8).toString('hex');
     const safeFilename = `${safeBase}_${randomHex}${ext}`;
 
@@ -245,18 +384,24 @@ export async function uploadMedia(req, res) {
     let cloudinaryPublicId = null;
     let cloudinaryError = null;
 
-    // Check Cloudinary client configuration
-    const cld = getCloudinaryClient();
+    // Check Cloudinary client configuration & environment consistency
+    const cld = resolveCloudinaryCredentials();
+    if (cld.code === 'CLOUDINARY_ENV_MISMATCH') {
+      return res.status(502).json({
+        error: `Media upload failed: ${cld.error}`,
+        code: cld.code,
+        diagnostics: cld.diagnostics,
+      });
+    }
+
     if (cld.ready) {
       try {
         const dataUri = `data:${mimeType};base64,${base64Data}`;
-        const cleanPublicId = `${Date.now()}-${safeBase.toLowerCase()}`;
-        const uploadResult = await cloudinary.uploader.upload(dataUri, {
-          folder: 'gyanvaniai/cms',
-          public_id: cleanPublicId,
-          resource_type: mimeType === 'image/svg+xml' ? 'image' : 'auto',
-          overwrite: true,
-          timeout: 60000,
+        const { result: uploadResult } = await uploadDataUriToCloudinary({
+          dataUri,
+          uploadType: normalizedType,
+          originalName,
+          mimeType,
         });
 
         if (uploadResult && uploadResult.secure_url) {
@@ -267,10 +412,17 @@ export async function uploadMedia(req, res) {
       } catch (cldErr) {
         cloudinaryError = cldErr;
         console.error('Cloudinary upload warning:', cldErr.message, cldErr.http_code);
+        // Never mask Cloudinary signature/auth rejections behind local storage fallback
+        if (cldErr?.http_code === 400 || cldErr?.http_code === 401 || /invalid signature/i.test(cldErr?.message || '')) {
+          return res.status(502).json({
+            error: `Media upload failed: ${cldErr.message}`,
+            code: /invalid signature/i.test(cldErr?.message || '') ? 'CLOUDINARY_SIGNATURE_ERROR' : 'CLOUDINARY_AUTH_ERROR',
+          });
+        }
       }
     }
 
-    // Local Storage Fallback if Cloudinary not enabled or errored
+    // Local Storage Fallback if Cloudinary not enabled or transient network unavailable
     if (!finalUrl) {
       try {
         await ensureUploadsDir();
@@ -282,15 +434,19 @@ export async function uploadMedia(req, res) {
         }
 
         await fs.writeFile(filePath, buffer);
-        const host = req.get('host') || `localhost:${process.env.PORT || 5000}`;
-        const protocol = req.protocol === 'https' || req.get('x-forwarded-proto') === 'https' ? 'https' : 'http';
-        finalUrl = `${protocol}://${host}/uploads/cms/${safeFilename}`;
+        const host = typeof req.get === 'function' ? req.get('host') : null;
+        if (host) {
+          const protocol = req.protocol === 'https' || req.get('x-forwarded-proto') === 'https' ? 'https' : 'http';
+          finalUrl = `${protocol}://${host}/uploads/cms/${safeFilename}`;
+        } else {
+          finalUrl = `/uploads/cms/${safeFilename}`;
+        }
         storageType = 'local';
       } catch (fsErr) {
         console.error('Local filesystem storage failed:', fsErr);
         const detailedMsg = cloudinaryError?.message
           ? `Media upload failed: ${cloudinaryError.message}`
-          : 'Media upload failed: Cloudinary environment variables (CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET) are missing or invalid in server environment.';
+          : (cld.error || 'Media upload failed: Cloudinary environment variables (CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET) are missing or invalid in server environment.');
         return res.status(502).json({
           error: detailedMsg,
           code: 'STORAGE_UNAVAILABLE',
@@ -317,6 +473,7 @@ export async function uploadMedia(req, res) {
       url: finalUrl,
       storage: storageType,
       cloudinaryPublicId,
+      uploadType: normalizedType,
       altText: altText.trim(),
       uploadedBy: uploadedByDoc,
       createdAt: new Date(),
@@ -369,11 +526,7 @@ export async function deleteMedia(req, res) {
 
     // If Cloudinary asset, destroy on Cloudinary
     if (media.storage === 'cloudinary' && media.cloudinaryPublicId) {
-      try {
-        await cloudinary.uploader.destroy(media.cloudinaryPublicId);
-      } catch (cldErr) {
-        console.warn('Cloudinary destroy warning:', cldErr.message);
-      }
+      await destroyCloudinaryAssetByRef(media.cloudinaryPublicId);
     } else if (media.filename) {
       // Local file unlink
       try {
